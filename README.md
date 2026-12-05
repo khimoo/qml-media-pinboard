@@ -1,0 +1,56 @@
+# Qt Media Pinboard
+
+Arrange local images, videos, and files on a persistent Wayland board.
+
+## Run
+
+```sh
+nix run . -- --app-id org.example.Pinboard
+```
+
+The default Wayland application ID is `qml-media-pinboard`. The app defaults
+to Qt's Wayland client and software scene graph. For headless runs, set
+`QT_QPA_PLATFORM=offscreen` or pass `-platform offscreen`.
+
+- Use **Add files** or **Ctrl+O** to pick multiple files. You can also drop files
+  from a file manager or paste copied files with **Ctrl+V**.
+- Paste clipboard image data with **Ctrl+V** to create a PNG on the board.
+- Click a card to raise it. Drag the card to move it. Drag any selected corner
+  to resize the card at a fixed aspect ratio.
+- Scroll to zoom around the pointer. Drag with the middle button to pan.
+- Press **Delete** or **Backspace** to remove the selected card.
+- Double-click a general file card to open it with `xdg-open`.
+- Videos start playing on repeat with audio muted. Use **Pause** or **Unmute**
+  on the card. Playback position, pause, and mute reset on restart.
+
+PNG, JPEG, WebP, and other still formats depend on the installed Qt image
+plugins. GIF and other formats that advertise animation to Qt and work with
+`QMovie` play on repeat, including finite GIFs. APNG and animated WebP support
+depends on the Qt image plugins. Video decoding depends on the installed
+Qt Multimedia backend and its codecs. The Nix package uses Qt's FFmpeg backend.
+
+## Board files
+
+The board saves the layout, stacking order, and viewport in
+`$XDG_STATE_HOME/qml-media-pinboard/board.json`. If the variable is unset or
+relative, the state directory is `~/.local/state/qml-media-pinboard`.
+Imported files stay at their original paths. Missing files keep their card.
+
+Only one instance can edit a state directory at a time. A damaged board is
+copied to `board.json.corrupt-*` before edits can replace it. If the copy fails
+or the board uses a newer format, edits are disabled.
+
+Pasted PNGs stay in the state directory's `assets` folder after you remove
+their cards. To recover a paste, reimport its PNG. To reclaim space, close the
+app and remove only PNGs you have checked against your current board and
+any board backups you want to keep.
+
+## Build and test
+
+```sh
+nix build -L
+nix flake check -L
+```
+
+Both commands run CTest during the package build. The tests use temporary
+state and an isolated headless Weston compositor with the Pixman renderer.
