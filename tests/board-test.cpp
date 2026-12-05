@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QSaveFile>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -51,7 +52,7 @@ private slots:
         QCOMPARE(inspectFile(image, {}, 0).kind, MediaKind::Image);
         QCOMPARE(inspectFile(image, {}, 0).size, QSizeF(320, 160));
         QCOMPARE(inspectFile(dir.filePath("clip.webm"), {}, 0).kind, MediaKind::Video);
-        QCOMPARE(inspectFile(dir.filePath("note.txt"), {}, 0).kind, MediaKind::File);
+        QCOMPARE(inspectFile(dir.filePath("note.txt"), {}, 0).kind, MediaKind::Text);
     }
 
     void zoomKeepsPoint()
@@ -72,7 +73,7 @@ private slots:
     void persistenceAndLock()
     {
         QTemporaryDir dir;
-        const QString path = dir.filePath("note.txt");
+        const QString path = dir.filePath("attachment.bin");
         QVERIFY(writeFile(path, "original"));
         {
             Board board(dir.path());
@@ -110,6 +111,100 @@ private slots:
         QVERIFY(!board.index(0).data(board.roleNames().key("present")).toBool());
     }
 
+    void textPersistence()
+    {
+        QTemporaryDir dir;
+        QString path;
+        {
+            Board board(dir.path());
+            QGuiApplication::clipboard()->setText(" \n ");
+            board.paste({42, 52});
+            QCOMPARE(board.rowCount(), 0);
+            QGuiApplication::clipboard()->setText("one\ntwo\n");
+            board.paste({42, 52});
+            QCOMPARE(board.rowCount(), 1);
+            path = board.index(0).data(board.roleNames().key("sourceUrl")).toUrl().toLocalFile();
+            QCOMPARE(QFileInfo(path).absolutePath(), dir.filePath("notes"));
+            QCOMPARE(readFile(path), QByteArray("one\ntwo\n"));
+            board.resize(0, {20, 32}, {43, 53});
+        }
+        Board board(dir.path());
+        QCOMPARE(board.rowCount(), 1);
+        const auto index = board.index(0);
+        const auto roles = board.roleNames();
+        QCOMPARE(index.data(roles.key("cardText")).toString(), QString("one\ntwo\n"));
+        QCOMPARE(index.data(roles.key("cardWidth")).toDouble(), 20);
+        QCOMPARE(index.data(roles.key("cardX")).toDouble(), 43);
+        board.select(0);
+        board.removeSelected();
+        QCOMPARE(board.rowCount(), 0);
+        QVERIFY(!QFile::exists(path));
+    }
+
+    void noteWatch()
+    {
+        QTemporaryDir dir;
+        Board board(dir.path());
+        const QString managed = dir.filePath("notes/incoming.md");
+        QVERIFY(writeFile(managed, "first"));
+        QTRY_COMPARE(board.rowCount(), 1);
+        board.importFiles({QUrl::fromLocalFile(managed)}, {});
+        QCOMPARE(board.rowCount(), 1);
+
+        QSaveFile replacement(managed);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write("second"), 6);
+        QVERIFY(replacement.commit());
+        const int text = board.roleNames().key("cardText");
+        QTRY_COMPARE(board.index(0).data(text).toString(), QString("second"));
+        QVERIFY(writeFile(managed, "third"));
+        QTRY_COMPARE(board.index(0).data(text).toString(), QString("third"));
+        QVERIFY(writeFile(managed, " \n\t"));
+        QTRY_COMPARE(board.rowCount(), 0);
+        QVERIFY(!QFile::exists(managed));
+
+        const QString external = dir.filePath("external.txt");
+        QVERIFY(writeFile(external, "external"));
+        board.importFiles({QUrl::fromLocalFile(external)}, {});
+        QCOMPARE(board.rowCount(), 1);
+        board.removeSelected();
+        QCOMPARE(readFile(external), QByteArray("external"));
+        board.importFiles({QUrl::fromLocalFile(external)}, {});
+        QVERIFY(writeFile(external, " \n"));
+        QTRY_COMPARE(board.rowCount(), 0);
+        QVERIFY(QFile::exists(external));
+        QVERIFY(writeFile(external, "external"));
+        board.importFiles({QUrl::fromLocalFile(external)}, {});
+        QCOMPARE(board.rowCount(), 1);
+        QVERIFY(QFile::remove(external));
+        QTRY_COMPARE(board.rowCount(), 0);
+    }
+
+    void editorCommand()
+    {
+        const QString path = "/tmp/a %f note.md";
+        QCOMPARE(textEditorCommand({}, path), QStringList({"xdg-open", path}));
+        QCOMPARE(textEditorCommand("editor --wait", path), QStringList({"editor", "--wait", path}));
+        QCOMPARE(textEditorCommand("\"my editor\" --file=%f \"%f\"", path),
+                 QStringList({"my editor", "--file=" + path, path}));
+    }
+
+    void createNoteWithEditor()
+    {
+        QTemporaryDir dir;
+        {
+            Board board(dir.path(), nullptr, "true");
+            board.createNote({12, 34});
+            QTRY_VERIFY(QDir(dir.filePath("notes")).entryList({"*.md"}).isEmpty());
+            QCOMPARE(board.rowCount(), 0);
+        }
+        Board board(dir.path(), nullptr, "sh -c \"printf edited > \"\"\"$1\"\"\"\" sh %f");
+        board.createNote({12, 34});
+        QTRY_COMPARE(board.rowCount(), 1);
+        QCOMPARE(board.index(0).data(board.roleNames().key("cardText")).toString(), QString("edited"));
+        QCOMPARE(board.index(0).data(board.roleNames().key("cardX")).toDouble(), 12);
+    }
+
     void corruptionAndFutureVersion()
     {
         QTemporaryDir dir;
@@ -126,7 +221,7 @@ private slots:
             board.importFiles({QUrl::fromLocalFile(note)}, {});
             QVERIFY(QJsonDocument::fromJson(readFile(state)).isObject());
         }
-        const QByteArray future("{\"version\":2,\"cards\":[]}");
+        const QByteArray future("{\"version\":3,\"cards\":[]}");
         QVERIFY(writeFile(state, future));
         {
             Board board(dir.path());

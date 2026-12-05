@@ -1,15 +1,18 @@
 #pragma once
 
 #include <QAbstractListModel>
-#include <QImage>
+#include <QFileSystemWatcher>
+#include <QSet>
+#include <QTimer>
 #include <QLockFile>
 #include <QPointF>
 #include <QSizeF>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 #include <memory>
+#include <optional>
 
-enum class MediaKind { File, Image, Animation, Video };
+enum class MediaKind { File, Image, Animation, Video, Text };
 
 struct Card {
     QString path;
@@ -17,9 +20,11 @@ struct Card {
     QPointF position;
     QSizeF size;
     int depth;
+    QString text;
 };
 
 Card inspectFile(const QString &path, QPointF position, int depth);
+QStringList textEditorCommand(const QString &command, const QString &path);
 QPointF zoomOffset(QPointF offset, QPointF pointer, double oldScale, double newScale);
 
 class Board final : public QAbstractListModel {
@@ -30,7 +35,7 @@ class Board final : public QAbstractListModel {
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
 
 public:
-    explicit Board(QString directory, QObject *parent = nullptr);
+    explicit Board(QString directory, QObject *parent = nullptr, QString textEditor = {});
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -49,6 +54,8 @@ public:
     Q_INVOKABLE void pan(QPointF offset);
     Q_INVOKABLE void zoom(QPointF pointer, double factor);
     Q_INVOKABLE void open(int row);
+    Q_INVOKABLE void editSelectedText();
+    Q_INVOKABLE void createNote(QPointF screenPosition);
 
 signals:
     void viewportChanged();
@@ -56,6 +63,14 @@ signals:
     void statusChanged();
 
 private:
+    void refreshTextCards();
+    void refreshWatches();
+    bool appendText(const QString &path, QPointF position);
+    QString notesDirectory() const;
+    bool ownsNote(const QString &path) const;
+    void removeCard(int row);
+    QString writeNote(const QString &text);
+    void startEditor(const QString &path, std::optional<QPointF> newNotePosition = {});
     void load();
     void save();
     void setStatus(const QString &message);
@@ -64,6 +79,10 @@ private:
     bool has(int row) const { return row >= 0 && row < cards_.size(); }
 
     QString directory_;
+    QString textEditor_;
+    QFileSystemWatcher watcher_;
+    QTimer refreshTimer_;
+    QSet<QString> drafts_;
     std::unique_ptr<QLockFile> lock_;
     QList<Card> cards_;
     QPointF offset_;

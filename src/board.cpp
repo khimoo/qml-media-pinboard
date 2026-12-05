@@ -19,7 +19,7 @@
 #include <limits>
 
 namespace {
-enum Role { Source = Qt::UserRole, Name, Kind, Present, CardX, CardY, Width, Height, Depth };
+enum Role { Source = Qt::UserRole, Name, Kind, Present, CardX, CardY, Width, Height, Depth, CardText };
 constexpr double minScale = 0.15;
 constexpr double maxScale = 6;
 constexpr double maxSize = 10000;
@@ -40,6 +40,25 @@ double number(const QJsonObject &object, const QString &key)
     return object.value(key).toDouble(std::numeric_limits<double>::quiet_NaN());
 }
 
+bool isTextFile(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == "md" || suffix == "txt";
+}
+
+std::optional<QString> readText(const QString &path)
+{
+    QFile file(path);
+    if (!QFileInfo(path).isFile())
+        return QString();
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return std::nullopt;
+    return QString::fromUtf8(bytes);
+}
+
 QString uuid()
 {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -48,6 +67,9 @@ QString uuid()
 
 Card inspectFile(const QString &path, QPointF position, int depth)
 {
+    if (isTextFile(path))
+        return {path, MediaKind::Text, position, {280, 180}, depth};
+
     QImageReader reader(path);
     const QSize intrinsic = reader.size();
     if (reader.canRead()) {
@@ -69,8 +91,26 @@ QPointF zoomOffset(QPointF offset, QPointF pointer, double oldScale, double newS
     return pointer - (pointer - offset) * (newScale / oldScale);
 }
 
-Board::Board(QString directory, QObject *parent)
-    : QAbstractListModel(parent), directory_(std::move(directory))
+QStringList textEditorCommand(const QString &command, const QString &path)
+{
+    QStringList words = QProcess::splitCommand(command.trimmed().isEmpty() ? "xdg-open" : command);
+    if (words.isEmpty())
+        return {};
+    bool hasPlaceholder = false;
+    for (QString &word : words) {
+        if (word.contains("%f")) {
+            hasPlaceholder = true;
+            word.replace("%f", path);
+        }
+    }
+    if (!hasPlaceholder)
+        words.append(path);
+    return words;
+}
+
+Board::Board(QString directory, QObject *parent, QString textEditor)
+    : QAbstractListModel(parent), directory_(QDir(directory).absolutePath()),
+      textEditor_(std::move(textEditor))
 {
     if (!QDir().mkpath(directory_)) {
         setStatus(tr("Cannot create the state directory. Board is read-only."));
@@ -82,6 +122,14 @@ Board::Board(QString directory, QObject *parent)
     load();
     if (!writable_ && status_.isEmpty())
         setStatus(tr("State is locked or unavailable. Board is read-only."));
+    refreshTimer_.setSingleShot(true);
+    refreshTimer_.setInterval(80);
+    connect(&watcher_, &QFileSystemWatcher::fileChanged, this, [this] { refreshTimer_.start(); });
+    connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] { refreshTimer_.start(); });
+    connect(&refreshTimer_, &QTimer::timeout, this, &Board::refreshTextCards);
+    if (writable_ && !QDir().mkpath(notesDirectory()))
+        setStatus(tr("Could not create the notes directory."));
+    refreshTextCards();
 }
 
 int Board::rowCount(const QModelIndex &parent) const
@@ -93,7 +141,7 @@ QHash<int, QByteArray> Board::roleNames() const
 {
     return {{Source, "sourceUrl"}, {Name, "fileName"}, {Kind, "mediaKind"},
             {Present, "present"}, {CardX, "cardX"}, {CardY, "cardY"},
-            {Width, "cardWidth"}, {Height, "cardHeight"}, {Depth, "depth"}};
+            {Width, "cardWidth"}, {Height, "cardHeight"}, {Depth, "depth"}, {CardText, "cardText"}};
 }
 
 QVariant Board::data(const QModelIndex &index, int role) const
@@ -110,6 +158,7 @@ QVariant Board::data(const QModelIndex &index, int role) const
     case CardY: return card.position.y();
     case Width: return card.size.width();
     case Height: return card.size.height();
+    case CardText: return card.text;
     case Depth: return card.depth;
     default: return {};
     }
@@ -135,7 +184,7 @@ void Board::load()
     const auto document = QJsonDocument::fromJson(bytes);
     const auto root = document.object();
     const auto version = root.value("version");
-    if (version.isDouble() && version.toDouble() > 1) {
+    if (version.isDouble() && version.toDouble() > 2) {
         writable_ = false;
         setStatus(tr("This board needs a newer app version. Board is read-only."));
         return;
@@ -145,7 +194,7 @@ void Board::load()
     const QPointF offset(number(viewport, "x"), number(viewport, "y"));
     const double scale = number(viewport, "scale");
     QList<Card> loaded;
-    bool valid = version.toDouble() == 1 && validPoint(offset)
+    bool valid = (version.toDouble() == 1 || version.toDouble() == 2) && validPoint(offset)
         && scale >= minScale && scale <= maxScale && root.value("cards").isArray();
     for (const auto &entry : root.value("cards").toArray()) {
         const auto object = entry.toObject();
@@ -154,7 +203,7 @@ void Board::load()
         const int depth = object.value("z").toInt(-1);
         const QPointF position(number(object, "x"), number(object, "y"));
         const QSizeF size(number(object, "width"), number(object, "height"));
-        if (!QDir::isAbsolutePath(source) || kind < 0 || kind > 3 || depth < 0
+        if (!QDir::isAbsolutePath(source) || kind < 0 || kind > static_cast<int>(MediaKind::Text) || depth < 0
             || !validPoint(position) || !validSize(size)) {
             valid = false;
             break;
@@ -189,7 +238,7 @@ void Board::save()
                                  {"z", card.depth}});
     }
     const QByteArray bytes = QJsonDocument(QJsonObject{
-        {"version", 1}, {"cards", cards},
+        {"version", 2}, {"cards", cards},
         {"viewport", QJsonObject{{"x", offset_.x()}, {"y", offset_.y()}, {"scale", scale_}}}
     }).toJson();
     QSaveFile file(directory_ + "/board.json");
@@ -243,11 +292,19 @@ void Board::importFiles(const QList<QUrl> &urls, QPointF screenPosition)
         const QFileInfo file(url.toLocalFile());
         if (!file.isAbsolute() || !file.isFile())
             continue;
-        append(inspectFile(file.absoluteFilePath(), position, 0));
+        const QString path = QDir::cleanPath(file.absoluteFilePath());
+        if (isTextFile(path)) {
+            if (!appendText(path, position))
+                continue;
+        } else {
+            append(inspectFile(path, position, 0));
+        }
         position += QPointF(24, 24);
     }
-    if (cards_.size() != count)
+    if (cards_.size() != count) {
+        refreshWatches();
         save();
+    }
 }
 
 void Board::paste(QPointF screenPosition)
@@ -257,12 +314,16 @@ void Board::paste(QPointF screenPosition)
     const QMimeData *data = QGuiApplication::clipboard()->mimeData();
     if (!data)
         return;
-    if (data->hasUrls()) {
-        importFiles(data->urls(), screenPosition);
+    if (!data->hasImage()) {
+        if (data->hasUrls()) {
+            importFiles(data->urls(), screenPosition);
+        } else if (data->hasText() && !data->text().trimmed().isEmpty()) {
+            const QString path = writeNote(data->text());
+            if (!path.isEmpty())
+                importFiles({QUrl::fromLocalFile(path)}, screenPosition);
+        }
         return;
     }
-    if (!data->hasImage())
-        return;
     const QImage image = QGuiApplication::clipboard()->image();
     if (image.isNull())
         return;
@@ -299,12 +360,26 @@ void Board::removeSelected()
 {
     if (!writable_ || !has(selected_))
         return;
-    const int row = selected_;
+    const auto &card = cards_[selected_];
+    if (card.kind == MediaKind::Text && ownsNote(card.path)
+        && QFileInfo::exists(card.path) && !QFile::remove(card.path)) {
+        setStatus(tr("Could not remove the note file."));
+        return;
+    }
+    removeCard(selected_);
+    refreshWatches();
+    save();
+}
+
+void Board::removeCard(int row)
+{
     beginRemoveRows({}, row, row);
     cards_.removeAt(row);
     endRemoveRows();
-    select(-1);
-    save();
+    if (selected_ >= row) {
+        selected_ = selected_ == row ? -1 : selected_ - 1;
+        emit selectionChanged();
+    }
 }
 
 void Board::move(int row, QPointF position)
@@ -348,7 +423,180 @@ void Board::zoom(QPointF pointer, double factor)
 
 void Board::open(int row)
 {
-    if (has(row) && cards_[row].kind == MediaKind::File && QFileInfo(cards_[row].path).isFile()
-        && !QProcess::startDetached("xdg-open", {cards_[row].path}))
+    if (!has(row) || !QFileInfo(cards_[row].path).isFile())
+        return;
+    if (cards_[row].kind == MediaKind::Text)
+        startEditor(cards_[row].path);
+    else if (cards_[row].kind == MediaKind::File
+             && !QProcess::startDetached("xdg-open", {cards_[row].path}))
         setStatus(tr("Could not start xdg-open."));
+}
+
+void Board::editSelectedText()
+{
+    if (has(selected_) && cards_[selected_].kind == MediaKind::Text)
+        open(selected_);
+}
+
+QString Board::notesDirectory() const
+{
+    return directory_ + "/notes";
+}
+
+bool Board::ownsNote(const QString &path) const
+{
+    return QFileInfo(path).absolutePath() == notesDirectory()
+        && !QFileInfo(notesDirectory()).isSymLink();
+}
+
+bool Board::appendText(const QString &path, QPointF position)
+{
+    if (drafts_.contains(path))
+        return false;
+    if (ownsNote(path) && std::any_of(cards_.cbegin(), cards_.cend(), [&](const Card &card) {
+            return card.path == path;
+        }))
+        return false;
+    const auto content = readText(path);
+    if (!content || content->trimmed().isEmpty())
+        return false;
+    Card card = inspectFile(path, position, 0);
+    card.text = *content;
+    append(std::move(card));
+    return true;
+}
+
+void Board::refreshWatches()
+{
+    QSet<QString> files;
+    QSet<QString> directories{directory_, notesDirectory()};
+    for (const auto &card : cards_) {
+        if (card.kind == MediaKind::Text) {
+            files.insert(card.path);
+            directories.insert(QFileInfo(card.path).absolutePath());
+        }
+    }
+
+    const auto update = [this](const QSet<QString> &wanted, const QStringList &current) {
+        const QSet<QString> watched(current.cbegin(), current.cend());
+        const auto add = wanted - watched;
+        const auto remove = watched - wanted;
+        for (const auto &path : remove)
+            watcher_.removePath(path);
+        for (const auto &path : add) {
+            if (QFileInfo::exists(path))
+                watcher_.addPath(path);
+        }
+    };
+    update(files, watcher_.files());
+    update(directories, watcher_.directories());
+}
+
+void Board::refreshTextCards()
+{
+    refreshWatches();
+    bool changed = false;
+    for (int row = cards_.size() - 1; row >= 0; --row) {
+        auto &card = cards_[row];
+        if (card.kind != MediaKind::Text)
+            continue;
+        const auto content = readText(card.path);
+        if (!content)
+            continue;
+        if (content->trimmed().isEmpty() && writable_) {
+            if (ownsNote(card.path) && QFileInfo::exists(card.path) && !QFile::remove(card.path))
+                setStatus(tr("Could not remove the empty note file."));
+            removeCard(row);
+            changed = true;
+        } else if (card.text != *content) {
+            card.text = *content;
+            emit dataChanged(index(row), index(row), {CardText, Present});
+        }
+    }
+
+    if (writable_ && !QFileInfo(notesDirectory()).isSymLink()) {
+        const QDir notes(notesDirectory());
+        QPointF position = (QPointF(48, 48) - offset_) / scale_;
+        for (const auto &entry : notes.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+            if (entry.suffix().compare("md", Qt::CaseInsensitive) == 0
+                && appendText(entry.absoluteFilePath(), position)) {
+                changed = true;
+                position += QPointF(24, 24);
+            }
+        }
+    }
+    if (changed) {
+        refreshWatches();
+        save();
+    }
+}
+
+QString Board::writeNote(const QString &text)
+{
+    const QString path = notesDirectory() + "/" + uuid() + ".md";
+    QSaveFile file(path);
+    const QByteArray bytes = text.toUtf8();
+    if (!ownsNote(path) || !QDir().mkpath(notesDirectory()) || !file.open(QIODevice::WriteOnly)
+        || file.write(bytes) != bytes.size() || !file.commit()) {
+        setStatus(tr("Could not save the note."));
+        return {};
+    }
+    return path;
+}
+
+void Board::createNote(QPointF screenPosition)
+{
+    if (!writable_ || !validPoint(screenPosition))
+        return;
+    const QString path = writeNote({});
+    if (path.isEmpty())
+        return;
+    drafts_.insert(path);
+    startEditor(path, (screenPosition - offset_) / scale_);
+}
+
+void Board::startEditor(const QString &path, std::optional<QPointF> newNotePosition)
+{
+    auto command = textEditorCommand(textEditor_, path);
+    const auto finish = [this, path, newNotePosition] {
+        if (!newNotePosition)
+            return;
+        drafts_.remove(path);
+        const auto content = readText(path);
+        if (content && content->trimmed().isEmpty()) {
+            if (ownsNote(path) && QFileInfo::exists(path) && !QFile::remove(path))
+                setStatus(tr("Could not remove the empty note file."));
+        } else if (appendText(path, *newNotePosition)) {
+            refreshWatches();
+            save();
+        }
+    };
+
+    if (command.isEmpty()) {
+        setStatus(tr("The text editor command is empty."));
+        finish();
+        return;
+    }
+    const QString program = command.takeFirst();
+    if (!newNotePosition) {
+        if (!QProcess::startDetached(program, command))
+            setStatus(tr("Could not start the text editor."));
+        return;
+    }
+
+    auto *process = new QProcess(this);
+    connect(process, &QProcess::finished, this, [process, finish] {
+        process->deleteLater();
+        finish();
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process, finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            process->deleteLater();
+            setStatus(tr("Could not start the text editor."));
+            finish();
+        }
+    });
+    process->setStandardOutputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    process->start(program, command);
 }

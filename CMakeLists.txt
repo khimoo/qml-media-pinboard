@@ -23,7 +23,8 @@ if(BUILD_TESTING)
     target_link_libraries(board-test PRIVATE pinboard Qt6::Test)
     qt_add_resources(board-test test_ui PREFIX "/" FILES src/Main.qml)
     add_test(NAME board-workflow COMMAND board-test
-        detection zoomKeepsPoint persistenceAndLock corruptionAndFutureVersion uiWorkflow)
+        detection zoomKeepsPoint persistenceAndLock corruptionAndFutureVersion uiWorkflow
+        textPersistence noteWatch editorCommand createNoteWithEditor)
     add_test(NAME wayland-shm-video
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland.sh
             $<TARGET_FILE:qml-media-pinboard> $<TARGET_FILE:board-test> ${FFMPEG} ${WESTON})

@@ -28,6 +28,7 @@ int main(int argc, char **argv)
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addOption({"app-id", "Set the Wayland application ID.", "id", "qml-media-pinboard"});
+    parser.addOption({"text-editor", "Set the text editor command. Use %f for the file path.", "cmd"});
     parser.process(app);
     const QString appId = parser.value("app-id");
     if (appId.trimmed().isEmpty())
@@ -37,7 +38,9 @@ int main(int argc, char **argv)
     QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
     if (!QDir::isAbsolutePath(stateHome))
         stateHome = QDir::homePath() + "/.local/state";
-    Board board(QDir(stateHome).filePath("qml-media-pinboard"));
+    const QString textEditor = parser.isSet("text-editor") ? parser.value("text-editor")
+        : qEnvironmentVariable("QML_MEDIA_PINBOARD_TEXT_EDITOR");
+    Board board(QDir(stateHome).filePath("qml-media-pinboard"), nullptr, textEditor);
     registerMediaItems();
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"board", QVariant::fromValue(&board)}});

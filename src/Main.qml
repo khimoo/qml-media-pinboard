@@ -26,6 +26,12 @@ ApplicationWindow {
     Shortcut { sequence: "Delete"; onActivated: board.removeSelected() }
     Shortcut { sequence: "Backspace"; onActivated: board.removeSelected() }
 
+    Shortcut { sequences: ["Return", "Enter", "E"]; onActivated: board.editSelectedText() }
+    Shortcut {
+        sequence: "N"
+        onActivated: board.createNote(Qt.point(view.width / 2, view.height / 2))
+    }
+
     Item {
         id: view
         anchors.fill: parent
@@ -65,15 +71,18 @@ ApplicationWindow {
                     required property real cardWidth
                     required property real cardHeight
                     required property int depth
+                    required property string cardText
+                    readonly property bool isText: mediaKind === 4
 
                     property point moveDelta: Qt.point(0, 0)
                     property real resizeFactor: 1
                     property point resizeAnchor: Qt.point(0, 0)
-                    x: cardX + moveDelta.x + resizeAnchor.x * cardWidth * (1 - resizeFactor)
-                    y: cardY + moveDelta.y + resizeAnchor.y * cardHeight * (1 - resizeFactor)
+                    property size textSize: Qt.size(cardWidth, cardHeight)
+                    x: cardX + moveDelta.x + resizeAnchor.x * (cardWidth - width)
+                    y: cardY + moveDelta.y + resizeAnchor.y * (cardHeight - height)
                     z: depth
-                    width: cardWidth * resizeFactor
-                    height: cardHeight * resizeFactor
+                    width: isText ? textSize.width : cardWidth * resizeFactor
+                    height: isText ? textSize.height : cardHeight * resizeFactor
                     color: "#151920"
                     border.color: board.selected === index ? "#76c8ff" : "#586272"
                     border.width: 2
@@ -85,7 +94,7 @@ ApplicationWindow {
                         anchors.margins: 2
                         sourceComponent: !card.present || card.mediaKind === 0 ? fileTile
                             : card.mediaKind === 1 ? stillImage
-                            : card.mediaKind === 2 ? animation : video
+                            : card.mediaKind === 2 ? animation : card.isText ? textTile : video
                     }
 
                     MouseArea {
@@ -156,6 +165,7 @@ ApplicationWindow {
                                 property point origin
                                 onPressed: mouse => {
                                     origin = mapToItem(world, mouse.x, mouse.y)
+                                    card.textSize = Qt.size(card.cardWidth, card.cardHeight)
                                     card.resizeAnchor = Qt.point(grip.isLeft ? 1 : 0, grip.isTop ? 1 : 0)
                                 }
                                 onPositionChanged: mouse => {
@@ -164,22 +174,43 @@ ApplicationWindow {
                                     const p = mapToItem(world, mouse.x, mouse.y)
                                     const w = card.cardWidth * (grip.isLeft ? -1 : 1)
                                     const h = card.cardHeight * (grip.isTop ? -1 : 1)
+                                    if (card.isText) {
+                                        card.textSize = Qt.size(
+                                            Math.max(16, Math.min(10000, card.cardWidth + (grip.isLeft ? -1 : 1) * (p.x - origin.x))),
+                                            Math.max(16, Math.min(10000, card.cardHeight + (grip.isTop ? -1 : 1) * (p.y - origin.y))))
+                                        return
+                                    }
                                     const delta = (w * (p.x - origin.x) + h * (p.y - origin.y))
                                         / (w * w + h * h)
                                     const edge = Math.max(card.cardWidth, card.cardHeight)
                                     card.resizeFactor = Math.max(32 / edge, Math.min(10000 / edge, 1 + delta))
                                 }
                                 onReleased: {
-                                    if (card.resizeFactor !== 1)
+                                    if (card.width !== card.cardWidth || card.height !== card.cardHeight)
                                         board.resize(card.index, Qt.size(card.width, card.height),
                                                      Qt.point(card.x, card.y))
                                     card.resizeFactor = 1
+                                    card.textSize = Qt.binding(() => Qt.size(card.cardWidth, card.cardHeight))
                                 }
-                                onCanceled: card.resizeFactor = 1
+                                onCanceled: {
+                                    card.resizeFactor = 1
+                                    card.textSize = Qt.binding(() => Qt.size(card.cardWidth, card.cardHeight))
+                                }
                             }
                         }
                     }
 
+                    Component {
+                        id: textTile
+                        Text {
+                            text: card.cardText
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: "#e8eef8"
+                            padding: 8
+                            font.pixelSize: 15
+                        }
+                    }
                     Component {
                         id: fileTile
                         Column {
