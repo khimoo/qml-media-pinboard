@@ -2,6 +2,7 @@
 
 #include <QAbstractListModel>
 #include <QFileSystemWatcher>
+#include <QImage>
 #include <QSet>
 #include <QTimer>
 #include <QLockFile>
@@ -55,7 +56,6 @@ public:
     Q_INVOKABLE void zoom(QPointF pointer, double factor);
     Q_INVOKABLE void open(int row);
     Q_INVOKABLE void editSelectedText();
-    Q_INVOKABLE void createNote(QPointF screenPosition);
 
 signals:
     void viewportChanged();
@@ -70,7 +70,7 @@ private:
     bool ownsNote(const QString &path) const;
     void removeCard(int row);
     QString writeNote(const QString &text);
-    void startEditor(const QString &path, std::optional<QPointF> newNotePosition = {});
+    void pasteImage(const QImage &image, QPointF screenPosition);
     void load();
     void save();
     void setStatus(const QString &message);
@@ -82,7 +82,6 @@ private:
     QString textEditor_;
     QFileSystemWatcher watcher_;
     QTimer refreshTimer_;
-    QSet<QString> drafts_;
     std::unique_ptr<QLockFile> lock_;
     QList<Card> cards_;
     QPointF offset_;

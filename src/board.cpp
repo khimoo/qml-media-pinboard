@@ -311,22 +311,35 @@ void Board::paste(QPointF screenPosition)
 {
     if (!writable_ || !validPoint(screenPosition))
         return;
-    const QMimeData *data = QGuiApplication::clipboard()->mimeData();
-    if (!data)
-        return;
-    if (!data->hasImage()) {
-        if (data->hasUrls()) {
-            importFiles(data->urls(), screenPosition);
-        } else if (data->hasText() && !data->text().trimmed().isEmpty()) {
-            const QString path = writeNote(data->text());
-            if (!path.isEmpty())
-                importFiles({QUrl::fromLocalFile(path)}, screenPosition);
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    const QMimeData *data = clipboard->mimeData();
+    if (data && data->hasImage()) {
+        const QImage image = clipboard->image();
+        if (!image.isNull()) {
+            pasteImage(image, screenPosition);
+            return;
         }
-        return;
     }
-    const QImage image = QGuiApplication::clipboard()->image();
-    if (image.isNull())
+    if (data && data->hasUrls()) {
+        const auto count = cards_.size();
+        importFiles(data->urls(), screenPosition);
+        if (cards_.size() != count)
+            return;
+    }
+    QString text = data ? data->text() : QString();
+    if (text.isEmpty() && data && data->hasFormat("text/plain;charset=utf-8"))
+        text = QString::fromUtf8(data->data("text/plain;charset=utf-8"));
+    if (text.isEmpty())
+        text = clipboard->text();
+    if (text.trimmed().isEmpty())
         return;
+    const QString path = writeNote(text);
+    if (!path.isEmpty())
+        importFiles({QUrl::fromLocalFile(path)}, screenPosition);
+}
+
+void Board::pasteImage(const QImage &image, QPointF screenPosition)
+{
     const QString assets = directory_ + "/assets";
     if (!QDir().mkpath(assets)) {
         setStatus(tr("Could not create the clipboard asset directory."));
@@ -425,9 +438,13 @@ void Board::open(int row)
 {
     if (!has(row) || !QFileInfo(cards_[row].path).isFile())
         return;
-    if (cards_[row].kind == MediaKind::Text)
-        startEditor(cards_[row].path);
-    else if (cards_[row].kind == MediaKind::File
+    if (cards_[row].kind == MediaKind::Text) {
+        auto command = textEditorCommand(textEditor_, cards_[row].path);
+        if (command.isEmpty())
+            setStatus(tr("The text editor command is empty."));
+        else if (const QString program = command.takeFirst(); !QProcess::startDetached(program, command))
+            setStatus(tr("Could not start the text editor."));
+    } else if (cards_[row].kind == MediaKind::File
              && !QProcess::startDetached("xdg-open", {cards_[row].path}))
         setStatus(tr("Could not start xdg-open."));
 }
@@ -451,8 +468,6 @@ bool Board::ownsNote(const QString &path) const
 
 bool Board::appendText(const QString &path, QPointF position)
 {
-    if (drafts_.contains(path))
-        return false;
     if (ownsNote(path) && std::any_of(cards_.cbegin(), cards_.cend(), [&](const Card &card) {
             return card.path == path;
         }))
@@ -542,61 +557,4 @@ QString Board::writeNote(const QString &text)
         return {};
     }
     return path;
-}
-
-void Board::createNote(QPointF screenPosition)
-{
-    if (!writable_ || !validPoint(screenPosition))
-        return;
-    const QString path = writeNote({});
-    if (path.isEmpty())
-        return;
-    drafts_.insert(path);
-    startEditor(path, (screenPosition - offset_) / scale_);
-}
-
-void Board::startEditor(const QString &path, std::optional<QPointF> newNotePosition)
-{
-    auto command = textEditorCommand(textEditor_, path);
-    const auto finish = [this, path, newNotePosition] {
-        if (!newNotePosition)
-            return;
-        drafts_.remove(path);
-        const auto content = readText(path);
-        if (content && content->trimmed().isEmpty()) {
-            if (ownsNote(path) && QFileInfo::exists(path) && !QFile::remove(path))
-                setStatus(tr("Could not remove the empty note file."));
-        } else if (appendText(path, *newNotePosition)) {
-            refreshWatches();
-            save();
-        }
-    };
-
-    if (command.isEmpty()) {
-        setStatus(tr("The text editor command is empty."));
-        finish();
-        return;
-    }
-    const QString program = command.takeFirst();
-    if (!newNotePosition) {
-        if (!QProcess::startDetached(program, command))
-            setStatus(tr("Could not start the text editor."));
-        return;
-    }
-
-    auto *process = new QProcess(this);
-    connect(process, &QProcess::finished, this, [process, finish] {
-        process->deleteLater();
-        finish();
-    });
-    connect(process, &QProcess::errorOccurred, this, [this, process, finish](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            process->deleteLater();
-            setStatus(tr("Could not start the text editor."));
-            finish();
-        }
-    });
-    process->setStandardOutputFile(QProcess::nullDevice());
-    process->setStandardErrorFile(QProcess::nullDevice());
-    process->start(program, command);
 }

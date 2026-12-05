@@ -27,10 +27,6 @@ ApplicationWindow {
     Shortcut { sequence: "Backspace"; onActivated: board.removeSelected() }
 
     Shortcut { sequences: ["Return", "Enter", "E"]; onActivated: board.editSelectedText() }
-    Shortcut {
-        sequence: "N"
-        onActivated: board.createNote(Qt.point(view.width / 2, view.height / 2))
-    }
 
     Item {
         id: view

@@ -189,20 +189,34 @@ private slots:
                  QStringList({"my editor", "--file=" + path, path}));
     }
 
-    void createNoteWithEditor()
+    void pasteTextFallbacks_data()
     {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("utf-8 text only") << "utf8";
+        QTest::newRow("remote url with text") << "url";
+        QTest::newRow("empty image with text") << "image";
+    }
+
+    void pasteTextFallbacks()
+    {
+        QFETCH(QString, kind);
         QTemporaryDir dir;
-        {
-            Board board(dir.path(), nullptr, "true");
-            board.createNote({12, 34});
-            QTRY_VERIFY(QDir(dir.filePath("notes")).entryList({"*.md"}).isEmpty());
-            QCOMPARE(board.rowCount(), 0);
+        Board board(dir.path());
+        auto *data = new QMimeData;
+        if (kind == "utf8") {
+            data->setData("text/plain;charset=utf-8", "caf\xc3\xa9");
+        } else if (kind == "url") {
+            data->setUrls({QUrl("https://example.invalid/page")});
+            data->setText("café");
+        } else {
+            data->setImageData(QImage());
+            data->setText("café");
         }
-        Board board(dir.path(), nullptr, "sh -c \"printf edited > \"\"\"$1\"\"\"\" sh %f");
-        board.createNote({12, 34});
-        QTRY_COMPARE(board.rowCount(), 1);
-        QCOMPARE(board.index(0).data(board.roleNames().key("cardText")).toString(), QString("edited"));
-        QCOMPARE(board.index(0).data(board.roleNames().key("cardX")).toDouble(), 12);
+        QGuiApplication::clipboard()->setMimeData(data);
+        board.paste({12, 34});
+        QCOMPARE(board.rowCount(), 1);
+        QCOMPARE(board.index(0).data(board.roleNames().key("cardText")).toString(), QString("café"));
+        QCOMPARE(QDir(dir.filePath("notes")).entryList({"*.md"}).size(), 1);
     }
 
     void corruptionAndFutureVersion()
