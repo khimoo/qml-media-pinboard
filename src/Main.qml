@@ -12,22 +12,6 @@ ApplicationWindow {
     title: qsTr("Media Pinboard")
     color: "#20252e"
 
-    header: ToolBar {
-        Row {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            spacing: 12
-            ToolButton {
-                text: qsTr("Add files…")
-                onClicked: picker.open()
-            }
-            Label {
-                anchors.verticalCenter: parent.verticalCenter
-                text: Math.round(board.scale * 100) + "%"
-            }
-        }
-    }
-
     FileDialog {
         id: picker
         fileMode: FileDialog.OpenFiles
@@ -283,6 +267,33 @@ ApplicationWindow {
             target: null
             onWheel: event => board.zoom(Qt.point(event.x, event.y),
                                          Math.pow(1.15, event.angleDelta.y / 120))
+        }
+
+        RoundButton {
+            id: addButton
+            objectName: "addButton"
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            z: 1000
+            width: 40
+            height: 40
+            text: "+"
+            font.pixelSize: 22
+            contentItem: Text {
+                text: addButton.text
+                font: addButton.font
+                color: "#e8eef8"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: width / 2
+                color: addButton.down ? "#3a4558" : (addButton.hovered ? "#2f3848" : "#262d3a")
+                border.color: addButton.hovered ? "#76c8ff" : "#586272"
+                border.width: 1
+            }
+            onClicked: picker.open()
         }
 
         Label {
