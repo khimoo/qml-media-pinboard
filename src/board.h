@@ -56,6 +56,7 @@ public:
     Q_INVOKABLE void resize(int row, QSizeF size, QPointF position);
     Q_INVOKABLE void pan(QPointF offset);
     Q_INVOKABLE void zoom(QPointF pointer, double factor);
+    Q_INVOKABLE void zoomTo(QPointF pointer, double scale);
     Q_INVOKABLE void open(int row);
     Q_INVOKABLE void editSelectedText();
 

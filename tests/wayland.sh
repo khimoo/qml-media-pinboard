@@ -50,10 +50,10 @@ WAYLAND_DEBUG=client "$app" --app-id org.example.PinboardSmoke >"$scratch/client
 client=$!
 for ((attempt=0; attempt<100; ++attempt)); do
     if grep -E -q 'set_app_id\("org.example.PinboardSmoke"\)' "$scratch/client.log" &&
-       grep -E -q 'wl_shm.*create_pool' "$scratch/client.log" &&
+       grep -E -q 'wl_shm_pool.*create_buffer\(.*, 0\)$' "$scratch/client.log" &&
        grep -E -q 'wl_surface.*attach\(wl_buffer' "$scratch/client.log"; then
         grep -E -m 1 'set_app_id\("org.example.PinboardSmoke"\)' "$scratch/client.log"
-        grep -E -m 1 'wl_shm.*create_pool' "$scratch/client.log"
+        grep -E -m 1 'wl_shm_pool.*create_buffer\(.*, 0\)$' "$scratch/client.log"
         grep -E -m 1 'wl_surface.*attach\(wl_buffer' "$scratch/client.log"
         exit 0
     fi

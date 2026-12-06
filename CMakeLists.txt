@@ -23,7 +23,7 @@ if(BUILD_TESTING)
     target_link_libraries(board-test PRIVATE pinboard Qt6::Test)
     qt_add_resources(board-test test_ui PREFIX "/" FILES src/Main.qml)
     add_test(NAME board-workflow COMMAND board-test
-        detection zoomKeepsPoint persistence corruptionAndFutureVersion uiWorkflow
+        detection zoomKeepsPoint persistence corruptionAndFutureVersion uiWorkflow viewportControls
         textPersistence noteWatch editorCommand pasteTextFallbacks secondInstanceActivatesAndForwardsFiles
         staleInstanceRecovered longStateDirectory startupFailures)
     set_tests_properties(board-workflow PROPERTIES ENVIRONMENT "PINBOARD_APP=$<TARGET_FILE:qml-media-pinboard>")

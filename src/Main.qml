@@ -10,19 +10,28 @@ ApplicationWindow {
     height: 680
     visible: true
     title: qsTr("Media Pinboard")
-    color: "#20252e"
+    color: "transparent"
 
     FileDialog {
         id: picker
         fileMode: FileDialog.OpenFiles
-        onAccepted: board.importFiles(selectedFiles, Qt.point(view.width / 2, view.height / 2))
+        onAccepted: board.importFiles(selectedFiles, view.center)
     }
 
     Shortcut { sequences: [StandardKey.Open]; onActivated: picker.open() }
     Shortcut {
         sequences: [StandardKey.Paste]
-        onActivated: board.paste(Qt.point(view.width / 2, view.height / 2))
+        onActivated: board.paste(view.center)
     }
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        onActivated: board.zoom(view.center, 1.15)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        onActivated: board.zoom(view.center, 1 / 1.15)
+    }
+    Shortcut { sequence: "Ctrl+0"; onActivated: board.zoomTo(view.center, 1) }
     Shortcut { sequence: "Delete"; onActivated: board.removeSelected() }
     Shortcut { sequence: "Backspace"; onActivated: board.removeSelected() }
 
@@ -30,6 +39,7 @@ ApplicationWindow {
 
     Item {
         id: view
+        readonly property point center: Qt.point(width / 2, height / 2)
         anchors.fill: parent
         clip: true
 
@@ -295,32 +305,53 @@ ApplicationWindow {
             onWheel: event => board.zoom(Qt.point(event.x, event.y),
                                          Math.pow(1.15, event.angleDelta.y / 120))
         }
+        PinchHandler {
+            target: null
+            onScaleChanged: delta => board.zoom(centroid.position, delta)
+        }
 
-        RoundButton {
-            id: addButton
-            objectName: "addButton"
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 16
+        component FloatingButton: RoundButton {
+            id: floating
             z: 1000
-            width: 40
-            height: 40
-            text: "+"
-            font.pixelSize: 22
             contentItem: Text {
-                text: addButton.text
-                font: addButton.font
+                text: floating.text
+                font: floating.font
                 color: "#e8eef8"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                radius: width / 2
-                color: addButton.down ? "#3a4558" : (addButton.hovered ? "#2f3848" : "#262d3a")
-                border.color: addButton.hovered ? "#76c8ff" : "#586272"
+                radius: height / 2
+                color: floating.down ? "#3a4558" : (floating.hovered ? "#2f3848" : "#262d3a")
+                border.color: floating.hovered ? "#76c8ff" : "#586272"
                 border.width: 1
             }
+        }
+
+        FloatingButton {
+            id: addButton
+            objectName: "addButton"
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            width: 40
+            height: 40
+            text: "+"
+            font.pixelSize: 22
             onClicked: picker.open()
+        }
+        FloatingButton {
+            objectName: "zoomButton"
+            anchors.right: addButton.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: addButton.verticalCenter
+            visible: Math.abs(board.scale - 1) > 0.01
+            height: 28
+            leftPadding: 10
+            rightPadding: 10
+            text: Math.round(board.scale * 100) + "%"
+            font.pixelSize: 13
+            onClicked: board.zoomTo(view.center, 1)
         }
 
         Label {

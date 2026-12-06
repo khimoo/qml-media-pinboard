@@ -411,9 +411,14 @@ void Board::pan(QPointF offset)
 
 void Board::zoom(QPointF pointer, double factor)
 {
-    if (!validPoint(pointer) || !std::isfinite(factor) || factor <= 0)
+    zoomTo(pointer, scale_ * factor);
+}
+
+void Board::zoomTo(QPointF pointer, double scale)
+{
+    if (!validPoint(pointer) || !std::isfinite(scale) || scale <= 0)
         return;
-    const double next = std::clamp(scale_ * factor, minScale, maxScale);
+    const double next = std::clamp(scale, minScale, maxScale);
     offset_ = zoomOffset(offset_, pointer, scale_, next);
     scale_ = next;
     emit viewportChanged();

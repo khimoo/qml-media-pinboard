@@ -478,12 +478,6 @@ private slots:
         QVERIFY(board->offset().x() > 0);
         QVERIFY(board->offset().y() > 0);
 
-        const QPointF pointer(240, 220);
-        QWheelEvent wheel(pointer, window->mapToGlobal(pointer.toPoint()), {}, {0, 120},
-                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        QCoreApplication::sendEvent(window, &wheel);
-        QTRY_COMPARE(board->scale(), 1.15);
-
         QTest::keyClick(window, Qt::Key_Delete);
         QTRY_COMPARE(board->rowCount(), 1);
         QCOMPARE(QDir(dir.filePath("assets")).entryList({"*.png"}).size(), 1);
@@ -500,6 +494,62 @@ private slots:
         QCoreApplication::sendEvent(window, &drop);
         QCOMPARE(board->rowCount(), 2);
         QCOMPARE(board->index(1).data(roles.key("sourceUrl")).toUrl(), QUrl::fromLocalFile(note));
+    }
+
+    void viewportControls()
+    {
+        QTemporaryDir dir;
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        QQmlApplicationEngine engine;
+        loadUI(engine, *board);
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCOMPARE(window->color().alpha(), 0);
+
+        const auto worldPoint = [&](QPointF screen) { return (screen - board->offset()) / board->scale(); };
+        const QPointF pointer(240, 220);
+        const QPointF before = worldPoint(pointer);
+        QWheelEvent wheel(pointer, window->mapToGlobal(pointer.toPoint()), {}, {0, 120},
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        QCOMPARE(board->scale(), 1.15);
+        QVERIFY(qFuzzyCompare(worldPoint(pointer), before));
+
+        const QPointF center(window->width() / 2.0, window->height() / 2.0);
+        const QPointF centerBefore = worldPoint(center);
+        QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+        QVERIFY(qFuzzyCompare(board->scale(), 1.15 * 1.15));
+        QVERIFY(qFuzzyCompare(worldPoint(center), centerBefore));
+        QTest::keyClick(window, Qt::Key_Minus, Qt::ControlModifier);
+        QVERIFY(qFuzzyCompare(board->scale(), 1.15));
+        QTest::keyClick(window, Qt::Key_0, Qt::ControlModifier);
+        QCOMPARE(board->scale(), 1.0);
+        QVERIFY(qFuzzyCompare(worldPoint(center), centerBefore));
+
+        auto *zoomButton = window->findChild<QQuickItem *>("zoomButton");
+        QVERIFY(zoomButton);
+        QVERIFY(!zoomButton->isVisible());
+        QTest::keyClick(window, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_VERIFY(zoomButton->isVisible());
+        QCOMPARE(zoomButton->property("text").toString(), QString("87%"));
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          zoomButton->mapToScene({zoomButton->width() / 2, zoomButton->height() / 2}).toPoint());
+        QCOMPARE(board->scale(), 1.0);
+        QTRY_VERIFY(!zoomButton->isVisible());
+
+        const QPointingDevice *touchpad = QPointingDevice::primaryPointingDevice();
+        const auto gesture = [&](Qt::NativeGestureType type, double value) {
+            QNativeGestureEvent event(type, touchpad, 2, pointer, pointer,
+                                      window->mapToGlobal(pointer.toPoint()), value, {});
+            QCoreApplication::sendEvent(window, &event);
+        };
+        gesture(Qt::BeginNativeGesture, 0);
+        gesture(Qt::ZoomNativeGesture, 0.5);
+        gesture(Qt::EndNativeGesture, 0);
+        QVERIFY(qFuzzyCompare(board->scale(), 1.5));
     }
 
     void finiteAnimation_data()
