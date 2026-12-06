@@ -1,4 +1,5 @@
 #include "board.h"
+#include "instance.h"
 #include "video.h"
 
 #include <QClipboard>
@@ -9,8 +10,11 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QMimeData>
+#include <QProcess>
 #include <QSaveFile>
+#include <QSignalSpy>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -29,6 +33,19 @@ QByteArray readFile(const QString &path)
 {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+std::unique_ptr<Board> openBoard(const QString &directory)
+{
+    auto result = Board::open(directory);
+    if (auto *board = std::get_if<std::unique_ptr<Board>>(&result))
+        return std::move(*board);
+    return nullptr;
+}
+
+QString appStateDirectory()
+{
+    return QDir(qEnvironmentVariable("XDG_STATE_HOME")).filePath("qml-media-pinboard");
 }
 
 void loadUI(QQmlApplicationEngine &engine, Board &board)
@@ -58,57 +75,55 @@ private slots:
     void zoomKeepsPoint()
     {
         QTemporaryDir dir;
-        Board board(dir.path());
-        board.pan({17, -31});
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        board->pan({17, -31});
         const QPointF pointer(253, 90);
-        const QPointF original = pointer - board.offset();
-        board.zoom(pointer, 2);
-        QCOMPARE(board.scale(), 2);
-        QCOMPARE((pointer - board.offset()) / board.scale(), original);
-        board.zoom(pointer, 100);
-        QCOMPARE(board.scale(), 6);
-        QCOMPARE((pointer - board.offset()) / board.scale(), original);
+        const QPointF original = pointer - board->offset();
+        board->zoom(pointer, 2);
+        QCOMPARE(board->scale(), 2);
+        QCOMPARE((pointer - board->offset()) / board->scale(), original);
+        board->zoom(pointer, 100);
+        QCOMPARE(board->scale(), 6);
+        QCOMPARE((pointer - board->offset()) / board->scale(), original);
     }
 
-    void persistenceAndLock()
+    void persistence()
     {
         QTemporaryDir dir;
         const QString path = dir.filePath("attachment.bin");
         QVERIFY(writeFile(path, "original"));
         {
-            Board board(dir.path());
-            board.importFiles({QUrl("https://example.invalid/file"), QUrl::fromLocalFile(path)}, {51, 70});
-            QCOMPARE(board.rowCount(), 1);
-            board.importFiles({QUrl::fromLocalFile(path)}, {5, 7});
-            board.select(0);
-            board.resize(0, {440, 160}, {54, 72});
-            board.pan({7, 11});
-            board.zoom({0, 0}, 2);
-            const auto saved = readFile(dir.filePath("board.json"));
-            Board competitor(dir.path());
-            QCOMPARE(competitor.rowCount(), 2);
-            competitor.select(0);
-            competitor.removeSelected();
-            QCOMPARE(readFile(dir.filePath("board.json")), saved);
+            auto board = openBoard(dir.path());
+            QVERIFY(board);
+            board->importFiles({QUrl("https://example.invalid/file"), QUrl::fromLocalFile(path)}, {51, 70});
+            QCOMPARE(board->rowCount(), 1);
+            board->importFiles({QUrl::fromLocalFile(path)}, {5, 7});
+            board->select(0);
+            board->resize(0, {440, 160}, {54, 72});
+            board->pan({7, 11});
+            board->zoom({0, 0}, 2);
         }
         {
-            Board board(dir.path());
-            QCOMPARE(board.rowCount(), 2);
-            QCOMPARE(board.scale(), 2);
-            QCOMPARE(board.offset(), QPointF(14, 22));
-            const auto roles = board.roleNames();
-            const auto first = board.index(0);
+            auto board = openBoard(dir.path());
+            QVERIFY(board);
+            QCOMPARE(board->rowCount(), 2);
+            QCOMPARE(board->scale(), 2);
+            QCOMPARE(board->offset(), QPointF(14, 22));
+            const auto roles = board->roleNames();
+            const auto first = board->index(0);
             QCOMPARE(first.data(roles.key("cardX")).toDouble(), 54);
             QCOMPARE(first.data(roles.key("cardHeight")).toDouble(), 160);
-            QVERIFY(first.data(roles.key("depth")).toInt() > board.index(1).data(roles.key("depth")).toInt());
-            board.select(0);
-            board.removeSelected();
+            QVERIFY(first.data(roles.key("depth")).toInt() > board->index(1).data(roles.key("depth")).toInt());
+            board->select(0);
+            board->removeSelected();
             QCOMPARE(readFile(path), QByteArray("original"));
         }
         QVERIFY(QFile::remove(path));
-        Board board(dir.path());
-        QCOMPARE(board.rowCount(), 1);
-        QVERIFY(!board.index(0).data(board.roleNames().key("present")).toBool());
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        QCOMPARE(board->rowCount(), 1);
+        QVERIFY(!board->index(0).data(board->roleNames().key("present")).toBool());
     }
 
     void textPersistence()
@@ -116,68 +131,71 @@ private slots:
         QTemporaryDir dir;
         QString path;
         {
-            Board board(dir.path());
+            auto board = openBoard(dir.path());
+            QVERIFY(board);
             QGuiApplication::clipboard()->setText(" \n ");
-            board.paste({42, 52});
-            QCOMPARE(board.rowCount(), 0);
+            board->paste({42, 52});
+            QCOMPARE(board->rowCount(), 0);
             QGuiApplication::clipboard()->setText("one\ntwo\n");
-            board.paste({42, 52});
-            QCOMPARE(board.rowCount(), 1);
-            path = board.index(0).data(board.roleNames().key("sourceUrl")).toUrl().toLocalFile();
+            board->paste({42, 52});
+            QCOMPARE(board->rowCount(), 1);
+            path = board->index(0).data(board->roleNames().key("sourceUrl")).toUrl().toLocalFile();
             QCOMPARE(QFileInfo(path).absolutePath(), dir.filePath("notes"));
             QCOMPARE(readFile(path), QByteArray("one\ntwo\n"));
-            board.resize(0, {20, 32}, {43, 53});
+            board->resize(0, {20, 32}, {43, 53});
         }
-        Board board(dir.path());
-        QCOMPARE(board.rowCount(), 1);
-        const auto index = board.index(0);
-        const auto roles = board.roleNames();
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        QCOMPARE(board->rowCount(), 1);
+        const auto index = board->index(0);
+        const auto roles = board->roleNames();
         QCOMPARE(index.data(roles.key("cardText")).toString(), QString("one\ntwo\n"));
         QCOMPARE(index.data(roles.key("cardWidth")).toDouble(), 20);
         QCOMPARE(index.data(roles.key("cardX")).toDouble(), 43);
-        board.select(0);
-        board.removeSelected();
-        QCOMPARE(board.rowCount(), 0);
+        board->select(0);
+        board->removeSelected();
+        QCOMPARE(board->rowCount(), 0);
         QVERIFY(!QFile::exists(path));
     }
 
     void noteWatch()
     {
         QTemporaryDir dir;
-        Board board(dir.path());
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
         const QString managed = dir.filePath("notes/incoming.md");
         QVERIFY(writeFile(managed, "first"));
-        QTRY_COMPARE(board.rowCount(), 1);
-        board.importFiles({QUrl::fromLocalFile(managed)}, {});
-        QCOMPARE(board.rowCount(), 1);
+        QTRY_COMPARE(board->rowCount(), 1);
+        board->importFiles({QUrl::fromLocalFile(managed)}, {});
+        QCOMPARE(board->rowCount(), 1);
 
         QSaveFile replacement(managed);
         QVERIFY(replacement.open(QIODevice::WriteOnly));
         QCOMPARE(replacement.write("second"), 6);
         QVERIFY(replacement.commit());
-        const int text = board.roleNames().key("cardText");
-        QTRY_COMPARE(board.index(0).data(text).toString(), QString("second"));
+        const int text = board->roleNames().key("cardText");
+        QTRY_COMPARE(board->index(0).data(text).toString(), QString("second"));
         QVERIFY(writeFile(managed, "third"));
-        QTRY_COMPARE(board.index(0).data(text).toString(), QString("third"));
+        QTRY_COMPARE(board->index(0).data(text).toString(), QString("third"));
         QVERIFY(writeFile(managed, " \n\t"));
-        QTRY_COMPARE(board.rowCount(), 0);
+        QTRY_COMPARE(board->rowCount(), 0);
         QVERIFY(!QFile::exists(managed));
 
         const QString external = dir.filePath("external.txt");
         QVERIFY(writeFile(external, "external"));
-        board.importFiles({QUrl::fromLocalFile(external)}, {});
-        QCOMPARE(board.rowCount(), 1);
-        board.removeSelected();
+        board->importFiles({QUrl::fromLocalFile(external)}, {});
+        QCOMPARE(board->rowCount(), 1);
+        board->removeSelected();
         QCOMPARE(readFile(external), QByteArray("external"));
-        board.importFiles({QUrl::fromLocalFile(external)}, {});
+        board->importFiles({QUrl::fromLocalFile(external)}, {});
         QVERIFY(writeFile(external, " \n"));
-        QTRY_COMPARE(board.rowCount(), 0);
+        QTRY_COMPARE(board->rowCount(), 0);
         QVERIFY(QFile::exists(external));
         QVERIFY(writeFile(external, "external"));
-        board.importFiles({QUrl::fromLocalFile(external)}, {});
-        QCOMPARE(board.rowCount(), 1);
+        board->importFiles({QUrl::fromLocalFile(external)}, {});
+        QCOMPARE(board->rowCount(), 1);
         QVERIFY(QFile::remove(external));
-        QTRY_COMPARE(board.rowCount(), 0);
+        QTRY_COMPARE(board->rowCount(), 0);
     }
 
     void editorCommand()
@@ -201,7 +219,8 @@ private slots:
     {
         QFETCH(QString, kind);
         QTemporaryDir dir;
-        Board board(dir.path());
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
         auto *data = new QMimeData;
         if (kind == "utf8") {
             data->setData("text/plain;charset=utf-8", "caf\xc3\xa9");
@@ -213,9 +232,9 @@ private slots:
             data->setText("café");
         }
         QGuiApplication::clipboard()->setMimeData(data);
-        board.paste({12, 34});
-        QCOMPARE(board.rowCount(), 1);
-        QCOMPARE(board.index(0).data(board.roleNames().key("cardText")).toString(), QString("café"));
+        board->paste({12, 34});
+        QCOMPARE(board->rowCount(), 1);
+        QCOMPARE(board->index(0).data(board->roleNames().key("cardText")).toString(), QString("café"));
         QCOMPARE(QDir(dir.filePath("notes")).entryList({"*.md"}).size(), 1);
     }
 
@@ -227,22 +246,168 @@ private slots:
         QVERIFY(writeFile(note, "test"));
         QVERIFY(writeFile(state, "{broken"));
         {
-            Board board(dir.path());
-            QCOMPARE(board.rowCount(), 0);
+            auto board = openBoard(dir.path());
+            QVERIFY(board);
+            QCOMPARE(board->rowCount(), 0);
             const auto backups = QDir(dir.path()).entryList({"board.json.corrupt-*"});
             QCOMPARE(backups.size(), 1);
             QCOMPARE(readFile(dir.filePath(backups.first())), QByteArray("{broken"));
-            board.importFiles({QUrl::fromLocalFile(note)}, {});
+            board->importFiles({QUrl::fromLocalFile(note)}, {});
             QVERIFY(QJsonDocument::fromJson(readFile(state)).isObject());
         }
         const QByteArray future("{\"version\":3,\"cards\":[]}");
         QVERIFY(writeFile(state, future));
-        {
-            Board board(dir.path());
-            board.importFiles({QUrl::fromLocalFile(note)}, {});
-            board.pan({8, 9});
-            QCOMPARE(readFile(state), future);
+        QVERIFY(std::holds_alternative<StartupError>(Board::open(dir.path())));
+        QCOMPARE(readFile(state), future);
+    }
+
+    void secondInstanceActivatesAndForwardsFiles()
+    {
+        const QString app = qEnvironmentVariable("PINBOARD_APP");
+        QVERIFY(!app.isEmpty());
+        const QString state = appStateDirectory();
+        QVERIFY(QDir(state).removeRecursively());
+        auto claim = SingleInstance::claim(state, {});
+        auto *instance = std::get_if<std::unique_ptr<SingleInstance>>(&claim);
+        QVERIFY(instance);
+        auto board = openBoard(state);
+        QVERIFY(board);
+        QQmlApplicationEngine engine;
+        loadUI(engine, *board);
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        connect(instance->get(), &SingleInstance::activated, window,
+                [window, &board](const QStringList &files) { activateBoard(*window, *board, files); });
+
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString file = files.filePath("attachment.bin");
+        QVERIFY(writeFile(file, "attachment"));
+        QWindow other;
+        other.show();
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+
+        QProcess child;
+        child.setWorkingDirectory(files.path());
+        child.start(app, {"attachment.bin"});
+        QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 5000);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        QTRY_COMPARE(board->rowCount(), 1);
+        QCOMPARE(board->index(0).data(board->roleNames().key("sourceUrl")).toUrl(), QUrl::fromLocalFile(file));
+
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+        child.start(app, {});
+        QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 5000);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        QCOMPARE(board->rowCount(), 1);
+    }
+
+    void staleInstanceRecovered()
+    {
+        const QString app = qEnvironmentVariable("PINBOARD_APP");
+        QVERIFY(!app.isEmpty());
+        const QString state = appStateDirectory();
+        QVERIFY(QDir(state).removeRecursively());
+        const QString socketPath = instanceServerName(state);
+
+        QProcess child;
+        child.start(app, {});
+        QVERIFY(child.waitForStarted());
+        const auto canConnect = [&] {
+            QLocalSocket socket;
+            socket.connectToServer(socketPath);
+            return socket.state() == QLocalSocket::ConnectedState || socket.waitForConnected(50);
+        };
+        QTRY_VERIFY(canConnect());
+        child.kill();
+        QVERIFY(child.waitForFinished());
+        QCOMPARE(child.exitStatus(), QProcess::CrashExit);
+        QVERIFY(QFile::exists(QDir(state).filePath("board.lock")));
+        QVERIFY(QFile::exists(socketPath));
+
+        auto claim = SingleInstance::claim(state, {});
+        auto *instance = std::get_if<std::unique_ptr<SingleInstance>>(&claim);
+        QVERIFY(instance);
+        QSignalSpy activated(instance->get(), &SingleInstance::activated);
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString file = files.filePath("attachment.bin");
+        QVERIFY(writeFile(file, "attachment"));
+        child.setWorkingDirectory(files.path());
+        child.start(app, {"attachment.bin"});
+        QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 5000);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        QTRY_COMPARE(activated.size(), 1);
+        QCOMPARE(activated.first().first().toStringList(), QStringList{file});
+    }
+
+    void longStateDirectory()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString state = dir.filePath(QString("a-long-state-path-segment/").repeated(13) + "pinboard");
+        QVERIFY(state.size() >= 300);
+        auto claim = SingleInstance::claim(state, {});
+        auto *instance = std::get_if<std::unique_ptr<SingleInstance>>(&claim);
+        QVERIFY(instance);
+        QVERIFY(instanceServerName(state).toUtf8().size() <= 107);
+
+        QSignalSpy activated(instance->get(), &SingleInstance::activated);
+        QVERIFY(std::holds_alternative<Forwarded>(SingleInstance::claim(state, {"/x"})));
+        QTRY_COMPARE(activated.size(), 1);
+        QCOMPARE(activated.first().first().toStringList(), QStringList{"/x"});
+    }
+
+    void startupFailures_data()
+    {
+        QTest::addColumn<bool>("futureVersion");
+        QTest::newRow("state home is a file") << false;
+        QTest::newRow("future board version") << true;
+    }
+
+    void startupFailures()
+    {
+        QFETCH(bool, futureVersion);
+        const QString app = qEnvironmentVariable("PINBOARD_APP");
+        QVERIFY(!app.isEmpty());
+        const QString state = appStateDirectory();
+        QVERIFY(QDir(state).removeRecursively());
+        const QString boardPath = QDir(state).filePath("board.json");
+        const QByteArray future(R"({"version":3,"cards":[]})");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        if (futureVersion) {
+            QVERIFY(QDir().mkpath(state));
+            QVERIFY(writeFile(boardPath, future));
+        } else {
+            const QString blockedHome = dir.filePath("state-file");
+            QVERIFY(writeFile(blockedHome, "file"));
+            environment.insert("XDG_STATE_HOME", blockedHome);
         }
+
+        QProcess child;
+        child.setProcessEnvironment(environment);
+        child.start(app, {});
+        QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 5000);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 1);
+        QVERIFY(!child.readAllStandardError().trimmed().isEmpty());
+        if (futureVersion)
+            QCOMPARE(readFile(boardPath), future);
     }
 
     void uiWorkflow()
@@ -250,9 +415,10 @@ private slots:
         QTemporaryDir dir;
         const QString note = dir.filePath("note.txt");
         QVERIFY(writeFile(note, "test"));
-        Board board(dir.path());
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
         QQmlApplicationEngine engine;
-        loadUI(engine, board);
+        loadUI(engine, *board);
         QCOMPARE(engine.rootObjects().size(), 1);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
@@ -262,17 +428,17 @@ private slots:
         files->setUrls({QUrl::fromLocalFile(note), QUrl("https://example.invalid/ignore")});
         QGuiApplication::clipboard()->setMimeData(files);
         QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
-        QTRY_COMPARE(board.rowCount(), 1);
+        QTRY_COMPARE(board->rowCount(), 1);
 
         QImage image(80, 40, QImage::Format_RGB32);
         image.fill(Qt::red);
         QGuiApplication::clipboard()->setImage(image);
         QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
-        QTRY_COMPARE(board.rowCount(), 2);
+        QTRY_COMPARE(board->rowCount(), 2);
         QCOMPARE(QDir(dir.filePath("assets")).entryList({"*.png"}).size(), 1);
 
-        const auto roles = board.roleNames();
-        const auto card = board.index(1);
+        const auto roles = board->roleNames();
+        const auto card = board->index(1);
         const QPoint start(560, 410);
         const QPoint moved = start + QPoint(30, 20);
         const double x = card.data(roles.key("cardX")).toDouble();
@@ -309,17 +475,17 @@ private slots:
         QTest::mouseMove(window, {225, 240});
         QTest::mouseMove(window, {250, 260});
         QTest::mouseRelease(window, Qt::MiddleButton, {}, {250, 260});
-        QVERIFY(board.offset().x() > 0);
-        QVERIFY(board.offset().y() > 0);
+        QVERIFY(board->offset().x() > 0);
+        QVERIFY(board->offset().y() > 0);
 
         const QPointF pointer(240, 220);
         QWheelEvent wheel(pointer, window->mapToGlobal(pointer.toPoint()), {}, {0, 120},
                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         QCoreApplication::sendEvent(window, &wheel);
-        QTRY_COMPARE(board.scale(), 1.15);
+        QTRY_COMPARE(board->scale(), 1.15);
 
         QTest::keyClick(window, Qt::Key_Delete);
-        QTRY_COMPARE(board.rowCount(), 1);
+        QTRY_COMPARE(board->rowCount(), 1);
         QCOMPARE(QDir(dir.filePath("assets")).entryList({"*.png"}).size(), 1);
         QCOMPARE(readFile(note), QByteArray("test"));
 
@@ -332,8 +498,8 @@ private slots:
         QVERIFY(enter.isAccepted());
         QDropEvent drop(dropPoint, Qt::CopyAction, &droppedFiles, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &drop);
-        QCOMPARE(board.rowCount(), 2);
-        QCOMPARE(board.index(1).data(roles.key("sourceUrl")).toUrl(), QUrl::fromLocalFile(note));
+        QCOMPARE(board->rowCount(), 2);
+        QCOMPARE(board->index(1).data(roles.key("sourceUrl")).toUrl(), QUrl::fromLocalFile(note));
     }
 
     void finiteAnimation_data()
@@ -351,10 +517,11 @@ private slots:
         const QString gif = QDir(fixtures).filePath(QString("loop-%1.gif").arg(loops));
         QCOMPARE(inspectFile(gif, {}, 0).kind, MediaKind::Animation);
         QTemporaryDir dir;
-        Board board(dir.path());
-        board.importFiles({QUrl::fromLocalFile(gif)}, {80, 80});
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        board->importFiles({QUrl::fromLocalFile(gif)}, {80, 80});
         QQmlApplicationEngine engine;
-        loadUI(engine, board);
+        loadUI(engine, *board);
         QCOMPARE(engine.rootObjects().size(), 1);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
@@ -376,10 +543,11 @@ private slots:
         const QString video = qEnvironmentVariable("PINBOARD_VIDEO_FIXTURE");
         QVERIFY(!video.isEmpty());
         QTemporaryDir dir;
-        Board board(dir.path());
-        board.importFiles({QUrl::fromLocalFile(video)}, {80, 80});
+        auto board = openBoard(dir.path());
+        QVERIFY(board);
+        board->importFiles({QUrl::fromLocalFile(video)}, {80, 80});
         QQmlApplicationEngine engine;
-        loadUI(engine, board);
+        loadUI(engine, *board);
         QCOMPARE(engine.rootObjects().size(), 1);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);

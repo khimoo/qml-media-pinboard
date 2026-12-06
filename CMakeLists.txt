@@ -3,11 +3,11 @@ project(qml-media-pinboard VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Network)
 qt_standard_project_setup(REQUIRES 6.8)
 
-add_library(pinboard STATIC src/board.cpp src/board.h src/video.cpp src/video.h)
-target_link_libraries(pinboard PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia)
+add_library(pinboard STATIC src/board.cpp src/board.h src/instance.cpp src/instance.h src/video.cpp src/video.h)
+target_link_libraries(pinboard PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia Qt6::Network)
 target_include_directories(pinboard PUBLIC src)
 qt_add_executable(qml-media-pinboard src/main.cpp)
 target_link_libraries(qml-media-pinboard PRIVATE pinboard)
@@ -23,8 +23,10 @@ if(BUILD_TESTING)
     target_link_libraries(board-test PRIVATE pinboard Qt6::Test)
     qt_add_resources(board-test test_ui PREFIX "/" FILES src/Main.qml)
     add_test(NAME board-workflow COMMAND board-test
-        detection zoomKeepsPoint persistenceAndLock corruptionAndFutureVersion uiWorkflow
-        textPersistence noteWatch editorCommand pasteTextFallbacks)
+        detection zoomKeepsPoint persistence corruptionAndFutureVersion uiWorkflow
+        textPersistence noteWatch editorCommand pasteTextFallbacks secondInstanceActivatesAndForwardsFiles
+        staleInstanceRecovered longStateDirectory startupFailures)
+    set_tests_properties(board-workflow PROPERTIES ENVIRONMENT "PINBOARD_APP=$<TARGET_FILE:qml-media-pinboard>")
     add_test(NAME wayland-shm-video
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland.sh
             $<TARGET_FILE:qml-media-pinboard> $<TARGET_FILE:board-test> ${FFMPEG} ${WESTON})

@@ -1,12 +1,15 @@
 #include "board.h"
+#include "instance.h"
 #include "video.h"
 
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <cstdio>
 
 int main(int argc, char **argv)
 {
@@ -29,6 +32,7 @@ int main(int argc, char **argv)
     parser.addHelpOption();
     parser.addOption({"app-id", "Set the Wayland application ID.", "id", "qml-media-pinboard"});
     parser.addOption({"text-editor", "Set the text editor command. Use %f for the file path.", "cmd"});
+    parser.addPositionalArgument("files", "Files to add to the board.", "[files...]");
     parser.process(app);
     const QString appId = parser.value("app-id");
     if (appId.trimmed().isEmpty())
@@ -38,14 +42,40 @@ int main(int argc, char **argv)
     QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
     if (!QDir::isAbsolutePath(stateHome))
         stateHome = QDir::homePath() + "/.local/state";
+    const QString stateDir = QDir(stateHome).filePath("qml-media-pinboard");
+    QStringList files;
+    for (const auto &argument : parser.positionalArguments())
+        files.append(QFileInfo(argument).absoluteFilePath());
+
+    auto claim = SingleInstance::claim(stateDir, files);
+    if (std::holds_alternative<Forwarded>(claim))
+        return 0;
+    if (const auto *error = std::get_if<StartupError>(&claim)) {
+        std::fprintf(stderr, "%s\n", qUtf8Printable(error->message));
+        return 1;
+    }
+    auto &instance = std::get<std::unique_ptr<SingleInstance>>(claim);
+
     const QString textEditor = parser.isSet("text-editor") ? parser.value("text-editor")
         : qEnvironmentVariable("QML_MEDIA_PINBOARD_TEXT_EDITOR");
-    Board board(QDir(stateHome).filePath("qml-media-pinboard"), nullptr, textEditor);
+    auto opened = Board::open(stateDir, textEditor);
+    if (const auto *error = std::get_if<StartupError>(&opened)) {
+        std::fprintf(stderr, "%s\n", qUtf8Printable(error->message));
+        return 1;
+    }
+    auto &board = std::get<std::unique_ptr<Board>>(opened);
     registerMediaItems();
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{"board", QVariant::fromValue(&board)}});
+    engine.setInitialProperties({{"board", QVariant::fromValue(board.get())}});
     engine.load(QUrl("qrc:/src/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window)
+        return 1;
+    QObject::connect(instance.get(), &SingleInstance::activated, window,
+                     [window, &board](const QStringList &paths) { activateBoard(*window, *board, paths); });
+    if (!files.isEmpty())
+        activateBoard(*window, *board, files);
     return app.exec();
 }

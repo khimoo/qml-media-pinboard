@@ -5,13 +5,13 @@
 #include <QImage>
 #include <QSet>
 #include <QTimer>
-#include <QLockFile>
 #include <QPointF>
 #include <QSizeF>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 #include <memory>
 #include <optional>
+#include <variant>
 
 enum class MediaKind { File, Image, Animation, Video, Text };
 
@@ -28,6 +28,8 @@ Card inspectFile(const QString &path, QPointF position, int depth);
 QStringList textEditorCommand(const QString &command, const QString &path);
 QPointF zoomOffset(QPointF offset, QPointF pointer, double oldScale, double newScale);
 
+struct StartupError { QString message; };
+
 class Board final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QPointF offset READ offset NOTIFY viewportChanged)
@@ -36,7 +38,7 @@ class Board final : public QAbstractListModel {
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
 
 public:
-    explicit Board(QString directory, QObject *parent = nullptr, QString textEditor = {});
+    static std::variant<std::unique_ptr<Board>, StartupError> open(QString directory, QString textEditor = {});
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -63,6 +65,7 @@ signals:
     void statusChanged();
 
 private:
+    Board(QString directory, QString textEditor);
     void refreshTextCards();
     void refreshWatches();
     bool appendText(const QString &path, QPointF position);
@@ -71,7 +74,7 @@ private:
     void removeCard(int row);
     QString writeNote(const QString &text);
     void pasteImage(const QImage &image, QPointF screenPosition);
-    void load();
+    std::optional<QString> load();
     void save();
     void setStatus(const QString &message);
     void append(Card card);
@@ -82,12 +85,10 @@ private:
     QString textEditor_;
     QFileSystemWatcher watcher_;
     QTimer refreshTimer_;
-    std::unique_ptr<QLockFile> lock_;
     QList<Card> cards_;
     QPointF offset_;
     double scale_ = 1;
     int selected_ = -1;
     int depth_ = 0;
-    bool writable_ = false;
     QString status_;
 };

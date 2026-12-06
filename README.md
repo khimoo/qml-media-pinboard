@@ -6,6 +6,7 @@ Arrange local images, videos, and files on a persistent Wayland board.
 
 ```sh
 nix run . -- --app-id org.example.Pinboard
+nix run . -- picture.png
 ```
 
 The default Wayland application ID is `qml-media-pinboard`. The app defaults
@@ -36,9 +37,11 @@ The board saves the layout, stacking order, and viewport in
 relative, the state directory is `~/.local/state/qml-media-pinboard`.
 Imported files stay at their original paths. Missing files keep their card.
 
-Only one instance can edit a state directory at a time. A damaged board is
-copied to `board.json.corrupt-*` before edits can replace it. If the copy fails
-or the board uses a newer format, edits are disabled.
+Running the app again for the same state directory brings the existing window
+to the front, adds any files you pass, and exits. If the board is damaged, the
+app copies it to `board.json.corrupt-*` and starts with an empty board.
+The app reports an error and exits if it cannot create the state directory,
+read or back up the board, or open a newer board format.
 
 Pasted PNGs stay in the state directory's `assets` folder after you remove
 their cards. To recover a paste, reimport its PNG. To reclaim space, close the
