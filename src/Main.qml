@@ -302,6 +302,7 @@ ApplicationWindow {
         }
         WheelHandler {
             target: null
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => board.zoom(Qt.point(event.x, event.y),
                                          Math.pow(1.15, event.angleDelta.y / 120))
         }

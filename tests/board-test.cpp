@@ -518,6 +518,18 @@ private slots:
         QCOMPARE(board->scale(), 1.15);
         QVERIFY(qFuzzyCompare(worldPoint(pointer), before));
 
+        QPointingDevice waylandTouchPad("touchpad", 1, QInputDevice::DeviceType::TouchPad,
+                                        QPointingDevice::PointerType::Finger,
+                                        QInputDevice::Capability::Position, 10, 0);
+        QWheelEvent waylandWheel(pointer, window->mapToGlobal(pointer.toPoint()), {0, 15}, {0, 120},
+                                 Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                                 Qt::MouseEventNotSynthesized, &waylandTouchPad);
+        QCoreApplication::sendEvent(window, &waylandWheel);
+        QVERIFY(qFuzzyCompare(board->scale(), 1.15 * 1.15));
+        QVERIFY(qFuzzyCompare(worldPoint(pointer), before));
+        board->zoomTo(pointer, 1.15);
+        QVERIFY(qFuzzyCompare(board->scale(), 1.15));
+
         const QPointF center(window->width() / 2.0, window->height() / 2.0);
         const QPointF centerBefore = worldPoint(center);
         QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
