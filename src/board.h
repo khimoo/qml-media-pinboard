@@ -39,6 +39,7 @@ class Board final : public QAbstractListModel {
 
 public:
     static std::variant<std::unique_ptr<Board>, StartupError> open(QString directory, QString textEditor = {});
+    int removePaths(const QStringList &paths);
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -72,6 +73,7 @@ private:
     bool appendText(const QString &path, QPointF position);
     QString notesDirectory() const;
     bool ownsNote(const QString &path) const;
+    bool removeCardAndOwnedNote(int row);
     void removeCard(int row);
     QString writeNote(const QString &text);
     void pasteImage(const QImage &image, QPointF screenPosition);

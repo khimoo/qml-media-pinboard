@@ -40,7 +40,7 @@ SingleInstance::SingleInstance(const QString &directory)
 }
 
 std::variant<std::unique_ptr<SingleInstance>, Forwarded, StartupError>
-SingleInstance::claim(const QString &directory, const QStringList &files)
+SingleInstance::claim(const QString &directory, const QStringList &files, InstanceCommand command)
 {
     if (!QDir().mkpath(directory))
         return StartupError{tr("Cannot create the state directory: %1").arg(directory)};
@@ -50,6 +50,8 @@ SingleInstance::claim(const QString &directory, const QStringList &files)
     const QDeadlineTimer deadline(3000);
     while (!deadline.hasExpired()) {
         if (instance->lock_.tryLock(0)) {
+            if (command == InstanceCommand::Remove)
+                return instance;
             QLocalServer::removeServer(name);
             instance->server_.setSocketOptions(QLocalServer::UserAccessOption);
             if (!instance->server_.listen(name))
@@ -67,7 +69,8 @@ SingleInstance::claim(const QString &directory, const QStringList &files)
             continue;
         }
 
-        const QJsonObject message{{"command", "activate"}, {"files", QJsonArray::fromStringList(files)}};
+        const QJsonObject message{{"command", command == InstanceCommand::Remove ? "remove" : "activate"},
+                                  {"files", QJsonArray::fromStringList(files)}};
         const QByteArray payload = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
         if (payload.size() - 1 > maxMessageSize)
             return StartupError{tr("The file list is too large to forward.")};
@@ -106,7 +109,8 @@ void SingleInstance::acceptConnections()
                 const auto message = QJsonDocument::fromJson(*buffer).object();
                 buffer->clear();
                 const auto files = message.value("files");
-                if (message.value("command").toString() != "activate" || !files.isArray())
+                const auto command = message.value("command").toString();
+                if ((command != "activate" && command != "remove") || !files.isArray())
                     continue;
 
                 const auto entries = files.toArray();
@@ -116,7 +120,10 @@ void SingleInstance::acceptConnections()
                     QStringList paths;
                     for (const auto &entry : entries)
                         paths.append(entry.toString());
-                    emit activated(paths);
+                    if (command == "remove")
+                        emit removeRequested(paths);
+                    else
+                        emit activated(paths);
                 }
             }
         };
