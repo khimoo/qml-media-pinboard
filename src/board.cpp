@@ -357,17 +357,40 @@ void Board::select(int row)
 
 void Board::removeSelected()
 {
-    if (!has(selected_))
+    if (!has(selected_) || !removeCardAndOwnedNote(selected_))
         return;
-    const auto &card = cards_[selected_];
+    refreshWatches();
+    save();
+}
+
+int Board::removePaths(const QStringList &paths)
+{
+    QSet<QString> targets;
+    for (const auto &path : paths)
+        targets.insert(QFileInfo(path).absoluteFilePath());
+
+    int removed = 0;
+    for (int row = cards_.size() - 1; row >= 0; --row) {
+        if (targets.contains(cards_[row].path) && removeCardAndOwnedNote(row))
+            ++removed;
+    }
+    if (removed > 0) {
+        refreshWatches();
+        save();
+    }
+    return removed;
+}
+
+bool Board::removeCardAndOwnedNote(int row)
+{
+    const auto &card = cards_[row];
     if (card.kind == MediaKind::Text && ownsNote(card.path)
         && QFileInfo::exists(card.path) && !QFile::remove(card.path)) {
         setStatus(tr("Could not remove the note file."));
-        return;
+        return false;
     }
-    removeCard(selected_);
-    refreshWatches();
-    save();
+    removeCard(row);
+    return true;
 }
 
 void Board::removeCard(int row)

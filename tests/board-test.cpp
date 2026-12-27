@@ -8,6 +8,7 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
@@ -46,6 +47,22 @@ std::unique_ptr<Board> openBoard(const QString &directory)
 QString appStateDirectory()
 {
     return QDir(qEnvironmentVariable("XDG_STATE_HOME")).filePath("qml-media-pinboard");
+}
+
+QStringList savedPaths(const QString &state)
+{
+    const auto board = QJsonDocument::fromJson(readFile(QDir(state).filePath("board.json"))).object();
+    QStringList paths;
+    for (const auto &card : board.value("cards").toArray())
+        paths.append(card.toObject().value("path").toString());
+    return paths;
+}
+
+bool canConnect(const QString &state)
+{
+    QLocalSocket socket;
+    socket.connectToServer(instanceServerName(state));
+    return socket.state() == QLocalSocket::ConnectedState || socket.waitForConnected(50);
 }
 
 void loadUI(QQmlApplicationEngine &engine, Board &board)
@@ -124,6 +141,12 @@ private slots:
         QVERIFY(board);
         QCOMPARE(board->rowCount(), 1);
         QVERIFY(!board->index(0).data(board->roleNames().key("present")).toBool());
+
+        for (const bool windowRunning : {false, true}) {
+            removeFromCommandLine(windowRunning);
+            if (QTest::currentTestFailed())
+                return;
+        }
     }
 
     void textPersistence()
@@ -310,6 +333,25 @@ private slots:
         QCOMPARE(child.exitCode(), 0);
         QTRY_COMPARE(QGuiApplication::focusWindow(), window);
         QCOMPARE(board->rowCount(), 1);
+
+        const QString kept = files.filePath("kept.bin");
+        QVERIFY(writeFile(kept, "kept"));
+        board->importFiles({QUrl::fromLocalFile(kept)}, {});
+        connect(instance->get(), &SingleInstance::removeRequested, board.get(), &Board::removePaths);
+        QSignalSpy activated(instance->get(), &SingleInstance::activated);
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+        child.start(app, {"--remove", "attachment.bin"});
+        QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 5000);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        QTRY_COMPARE(board->rowCount(), 1);
+        QCOMPARE(board->index(0).data(board->roleNames().key("sourceUrl")).toUrl(), QUrl::fromLocalFile(kept));
+        QCOMPARE(savedPaths(state), QStringList{kept});
+        QCOMPARE(readFile(file), QByteArray("attachment"));
+        QVERIFY(activated.isEmpty());
+        QCOMPARE(QGuiApplication::focusWindow(), &other);
     }
 
     void staleInstanceRecovered()
@@ -323,12 +365,7 @@ private slots:
         QProcess child;
         child.start(app, {});
         QVERIFY(child.waitForStarted());
-        const auto canConnect = [&] {
-            QLocalSocket socket;
-            socket.connectToServer(socketPath);
-            return socket.state() == QLocalSocket::ConnectedState || socket.waitForConnected(50);
-        };
-        QTRY_VERIFY(canConnect());
+        QTRY_VERIFY(canConnect(state));
         child.kill();
         QVERIFY(child.waitForFinished());
         QCOMPARE(child.exitStatus(), QProcess::CrashExit);
@@ -669,6 +706,76 @@ private slots:
         QTRY_VERIFY(item->muted());
         QVERIFY(clickButton("playbackButton"));
         QTRY_VERIFY(item->playing());
+    }
+
+private:
+    void removeFromCommandLine(bool windowRunning)
+    {
+        const QString app = qEnvironmentVariable("PINBOARD_APP");
+        QVERIFY(!app.isEmpty());
+        const QString state = appStateDirectory();
+        QVERIFY(QDir(state).removeRecursively());
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+
+        QProcess remover;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "QT_QPA_PLATFORM"})
+            environment.remove(name);
+        remover.setProcessEnvironment(environment);
+        remover.setWorkingDirectory(files.path());
+        const auto remove = [&](const QStringList &paths) {
+            remover.start(app, QStringList{"--remove"} + paths);
+            return remover.waitForFinished() && remover.exitStatus() == QProcess::NormalExit
+                && remover.exitCode() == 0;
+        };
+        QVERIFY2(remove({}), remover.readAllStandardError());
+        QVERIFY(!QDir(state).exists());
+
+        const QString external = files.filePath("external.md");
+        const QString picture = files.filePath("picture.png");
+        const QString kept = files.filePath("kept.bin");
+        const QString last = files.filePath("last.bin");
+        for (const auto &path : {external, picture, kept, last})
+            QVERIFY(writeFile(path, path.toUtf8()));
+        const QString note = QDir(state).filePath("notes/owned.md");
+        QVERIFY(QDir().mkpath(QFileInfo(note).path()));
+        QVERIFY(writeFile(note, "owned"));
+        {
+            auto board = openBoard(state);
+            QVERIFY(board);
+            board->importFiles({QUrl::fromLocalFile(picture), QUrl::fromLocalFile(kept), QUrl::fromLocalFile(external),
+                                QUrl::fromLocalFile(picture), QUrl::fromLocalFile(last)}, {});
+        }
+        QCOMPARE(savedPaths(state), QStringList({note, picture, kept, external, picture, last}));
+
+        QProcess window;
+        if (windowRunning) {
+            window.start(app, {});
+            QVERIFY(window.waitForStarted());
+            QTRY_VERIFY(canConnect(state));
+        }
+        for (int run = 0; run < 2; ++run) {
+            QVERIFY2(remove({"./external.md", "picture.png", note, "absent.bin"}), remover.readAllStandardError());
+            QTRY_COMPARE(savedPaths(state), QStringList({kept, last}));
+            QVERIFY(!QFile::exists(note));
+            QCOMPARE(readFile(external), external.toUtf8());
+            QCOMPARE(readFile(picture), picture.toUtf8());
+        }
+        if (windowRunning) {
+            window.kill();
+            QVERIFY(window.waitForFinished());
+        }
+
+        auto claim = SingleInstance::claim(state, {last}, InstanceCommand::Remove);
+        auto *concurrent = std::get_if<std::unique_ptr<SingleInstance>>(&claim);
+        QVERIFY(concurrent);
+        remover.start(app, {"--remove", last});
+        QVERIFY(!remover.waitForFinished(300));
+        concurrent->reset();
+        QVERIFY(remover.waitForFinished());
+        QCOMPARE(remover.exitCode(), 0);
+        QCOMPARE(savedPaths(state), QStringList{kept});
     }
 };
 

@@ -48,6 +48,21 @@ their cards. To recover a paste, reimport its PNG. To reclaim space, close the
 app and remove only PNGs you have checked against your current board and
 any board backups you want to keep.
 
+## Remove cards from a script
+
+```sh
+qml-media-pinboard --remove picture.png note.md
+```
+
+This command removes every card for the files you pass and exits. If no card
+matches, it changes nothing and still exits with status 0. A running window
+drops the cards but does not come to the front. If the app is not running, the
+command updates the saved board without opening a window, so it also works over
+SSH and in systemd user timers.
+
+The command deletes text notes in the state directory's `notes` folder together
+with their cards. It never deletes any other file.
+
 ## Build and test
 
 ```sh
